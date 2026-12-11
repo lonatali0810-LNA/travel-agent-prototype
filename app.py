@@ -48,6 +48,8 @@ if 'user_data' not in st.session_state:
     }
 if 'greeting_shown' not in st.session_state:
     st.session_state.greeting_shown = False
+if 'waiting_for_alternative' not in st.session_state:
+    st.session_state.waiting_for_alternative = False
 
 # 4. Интерфейс чата (с красивым заголовком)
 st.markdown("""
@@ -63,7 +65,7 @@ for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
-# Приветствие Валеры при первом запуске (без st.rerun, чтобы не дублировать)
+# Приветствие Валеры при первом запуске
 if not st.session_state.greeting_shown:
     greetings = [
         "Привет! Куда хочешь отправиться?",
@@ -82,13 +84,20 @@ if not st.session_state.greeting_shown:
 
 # 5. Ввод пользователя
 if prompt := st.chat_input("Напишите, что вы хотите..."):
-    # Добавляем сообщение пользователя
     st.session_state.messages.append({"role": "user", "content": prompt})
-    
-    # --- ЛОГИКА ВАЛЕРЫ ---
     text = prompt.lower()
     ud = st.session_state.user_data
     
+    # --- НОВОЕ: Проверка на согласие с альтернативой ---
+    if st.session_state.waiting_for_alternative:
+        if any(w in text for w in ['да', 'покажи', 'давай', 'хочу', 'конечно']):
+            st.session_state.waiting_for_alternative = False
+            st.session_state.messages.append({"role": "assistant", "content": "Отлично! Вот самые доступные варианты, которые я смог найти (они немного превышают ваш бюджет):"})
+            st.rerun()
+        else:
+            # Если пользователь не согласился, сбрасываем флаг и продолжаем диалог
+            st.session_state.waiting_for_alternative = False
+
     # 1. Парсим ввод пользователя
     if not ud['goal']:
         if any(w in text for w in ['море', 'пляж', 'побережье']):
@@ -114,9 +123,11 @@ if prompt := st.chat_input("Напишите, что вы хотите..."):
         ud['city'] = found_city
         
     # Улучшенный парсинг чисел (бюджет и дни)
-    numbers = [int(n) for n in re.findall(r'\d+', text)]
+    # Захватываем числа с пробелами (например, "50 000") как единое целое
+    raw_numbers = re.findall(r'\d[\d\s]*\d|\d', text)
+    numbers = [int(n.replace(' ', '')) for n in raw_numbers]
+    
     if numbers:
-        # Определяем контекст
         budget_keywords = ['бюджет', 'руб', 'тыс', 'стоит', 'цена']
         days_keywords = ['дн', 'дней', 'суток', 'день']
         
@@ -126,7 +137,7 @@ if prompt := st.chat_input("Напишите, что вы хотите..."):
             elif not ud['days'] and any(k in text for k in days_keywords):
                 ud['days'] = num
         
-        # Если контекст не помог, используем старую логику (число > 1000 = бюджет, <= 30 = дни)
+        # Если контекст не помог, используем старую логику
         if not ud['budget'] and not ud['days']:
             for num in numbers:
                 if num > 1000 and not ud['budget']:
@@ -150,7 +161,6 @@ if prompt := st.chat_input("Напишите, что вы хотите..."):
         st.session_state.messages.append({"role": "assistant", "content": response})
         st.rerun()
         
-    # Сохраняем ответ в историю
     st.session_state.messages.append({"role": "assistant", "content": response})
     st.rerun()
 
@@ -158,7 +168,6 @@ if prompt := st.chat_input("Напишите, что вы хотите..."):
 ud = st.session_state.user_data
 if ud['city'] and ud['company'] and ud['budget'] and ud['days']:
     with st.chat_message("assistant"):
-        # Убираем дублирование: не добавляем "Вот что я нашел" в историю, а просто выводим
         st.markdown(f"Вот что я нашел для вас в **{ud['city']}**:")
         
         city_hotels = df_hotels[
@@ -191,20 +200,20 @@ if ud['city'] and ud['company'] and ud['budget'] and ud['days']:
                 
                 suggested_days = max(1, ud['days'] - 2) 
                 
-                response = f"Ой! С бюджетом в {ud['budget']} руб. на {ud['days']} дней в {ud['city']} я ничего подходящего не нашел. 😔 Но не расстраивайтесь! Самый близкий вариант стоит от {int(min_price)} руб. Хотите, я покажу самые близкие варианты (они будут чуть дороже), или, может, сократим количество дней до {suggested_days}?"
+                response = f"Ой! С бюджетом в {ud['budget']} руб. на {ud['days']} дней в {ud['city']} я ничего подходящего не нашел. 😔 Но не расстраивайтесь! Самый близкий вариант стоит от {int(min_price)} руб. за весь тур на {ud['days']} дней. Хотите, я покажу самые близкие варианты (они будут чуть дороже), или, может, сократим количество дней до {suggested_days}?"
                 st.markdown(response)
                 st.session_state.messages.append({"role": "assistant", "content": response})
+                st.session_state.waiting_for_alternative = True
             else:
                 st.markdown(f"Отлично! Вот варианты, которые вписываются в ваш бюджет {ud['budget']} руб. на {ud['days']} дней:")
                 for hotel, total_price in affordable_hotels[:3]:
-                    # Сохраняем все нужные данные в пакет
                     pkg = {
                         'hotel': hotel,
                         'flight': flight,
                         'transfer': transfer,
                         'total_price': total_price,
                         'days': ud['days'],
-                        'city': ud['city']  # Сохраняем город для бронирования
+                        'city': ud['city']
                     }
                     
                     with st.container(border=True):
@@ -221,6 +230,53 @@ if ud['city'] and ud['company'] and ud['budget'] and ud['days']:
             
             # Сбрасываем данные пользователя после показа
             st.session_state.user_data = {k: None for k in st.session_state.user_data}
+
+# НОВОЕ: Блок для показа альтернатив (если пользователь согласился)
+if st.session_state.waiting_for_alternative and ud['city']:
+    with st.chat_message("assistant"):
+        st.markdown("Вот варианты, которые чуть дороже вашего бюджета, но всё же есть:")
+        
+        city_hotels = df_hotels[
+            (df_hotels['city'].str.lower() == ud['city'].lower()) & 
+            (df_hotels['price_rub'] > 1500) 
+        ].sort_values('price_rub').head(3)
+        
+        if city_hotels.empty:
+            st.markdown(f"К сожалению, в {ud['city']} пока нет подходящих отелей в базе.")
+        else:
+            city_flights = df_flights[df_flights['to_city'].str.lower() == ud['city'].lower()]
+            flight = city_flights.sample(1).iloc[0] if not city_flights.empty else None
+            
+            city_transfers = df_transfers[df_transfers['city'].str.lower() == ud['city'].lower()]
+            transfer = city_transfers.sample(1).iloc[0] if not city_transfers.empty else None
+            
+            for idx, hotel in city_hotels.iterrows():
+                total_price = (hotel['price_rub'] * ud['days']) + (flight['price'] if flight is not None else 0) + (transfer['price'] if transfer is not None else 0)
+                
+                pkg = {
+                    'hotel': hotel,
+                    'flight': flight,
+                    'transfer': transfer,
+                    'total_price': total_price,
+                    'days': ud['days'],
+                    'city': ud['city']
+                }
+                
+                with st.container(border=True):
+                    col1, col2 = st.columns([2, 1])
+                    with col1:
+                        stars_text = format_stars(hotel['stars'])
+                        st.subheader(f"{hotel['name']} ({stars_text})")
+                        st.write(f"**Номер:** {hotel['room_name']}")
+                    with col2:
+                        st.metric("Итого за тур", f"{int(total_price)} ₽ (за {ud['days']} дн.)")
+                        if st.button(f"Забронировать", key=f"book_alt_{hotel.name}"):
+                            st.session_state.selected_package = pkg
+                            st.rerun() 
+        
+        # Сбрасываем флаг и данные
+        st.session_state.waiting_for_alternative = False
+        st.session_state.user_data = {k: None for k in st.session_state.user_data}
 
 # 7. ФОРМА БРОНИРОВАНИЯ
 if st.session_state.selected_package is not None:
@@ -248,7 +304,6 @@ if st.session_state.selected_package is not None:
                 else:
                     client_id = f"CLIENT-{clean_phone[-4:]}"
                     
-                    # Берем дни и город из pkg
                     booking_days = pkg.get('days', 3)
                     booking_city = pkg.get('city', pkg['hotel']['city'])
                     
