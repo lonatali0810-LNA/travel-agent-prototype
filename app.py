@@ -88,14 +88,13 @@ if prompt := st.chat_input("Напишите, что вы хотите..."):
     text = prompt.lower()
     ud = st.session_state.user_data
     
-    # --- НОВОЕ: Проверка на согласие с альтернативой ---
+    # --- Проверка на согласие с альтернативой ---
     if st.session_state.waiting_for_alternative:
         if any(w in text for w in ['да', 'покажи', 'давай', 'хочу', 'конечно']):
             st.session_state.waiting_for_alternative = False
             st.session_state.messages.append({"role": "assistant", "content": "Отлично! Вот самые доступные варианты, которые я смог найти (они немного превышают ваш бюджет):"})
             st.rerun()
         else:
-            # Если пользователь не согласился, сбрасываем флаг и продолжаем диалог
             st.session_state.waiting_for_alternative = False
 
     # 1. Парсим ввод пользователя
@@ -123,7 +122,6 @@ if prompt := st.chat_input("Напишите, что вы хотите..."):
         ud['city'] = found_city
         
     # Улучшенный парсинг чисел (бюджет и дни)
-    # Захватываем числа с пробелами (например, "50 000") как единое целое
     raw_numbers = re.findall(r'\d[\d\s]*\d|\d', text)
     numbers = [int(n.replace(' ', '')) for n in raw_numbers]
     
@@ -137,7 +135,6 @@ if prompt := st.chat_input("Напишите, что вы хотите..."):
             elif not ud['days'] and any(k in text for k in days_keywords):
                 ud['days'] = num
         
-        # Если контекст не помог, используем старую логику
         if not ud['budget'] and not ud['days']:
             for num in numbers:
                 if num > 1000 and not ud['budget']:
@@ -205,8 +202,19 @@ if ud['city'] and ud['company'] and ud['budget'] and ud['days']:
                 st.session_state.messages.append({"role": "assistant", "content": response})
                 st.session_state.waiting_for_alternative = True
             else:
+                # --- НОВАЯ ЛОГИКА: Берем 2 дешевых и 2 дорогих ---
                 st.markdown(f"Отлично! Вот варианты, которые вписываются в ваш бюджет {ud['budget']} руб. на {ud['days']} дней:")
-                for hotel, total_price in affordable_hotels[:3]:
+                
+                # Сортируем по цене
+                affordable_hotels.sort(key=lambda x: x[1])
+                
+                if len(affordable_hotels) <= 4:
+                    selected_hotels = affordable_hotels
+                else:
+                    # Берем 2 самых дешевых и 2 самых дорогих (но в рамках бюджета)
+                    selected_hotels = affordable_hotels[:2] + affordable_hotels[-2:]
+                
+                for hotel, total_price in selected_hotels:
                     pkg = {
                         'hotel': hotel,
                         'flight': flight,
@@ -231,7 +239,7 @@ if ud['city'] and ud['company'] and ud['budget'] and ud['days']:
             # Сбрасываем данные пользователя после показа
             st.session_state.user_data = {k: None for k in st.session_state.user_data}
 
-# НОВОЕ: Блок для показа альтернатив (если пользователь согласился)
+# Блок для показа альтернатив (если пользователь согласился)
 if st.session_state.waiting_for_alternative and ud['city']:
     with st.chat_message("assistant"):
         st.markdown("Вот варианты, которые чуть дороже вашего бюджета, но всё же есть:")
@@ -274,7 +282,6 @@ if st.session_state.waiting_for_alternative and ud['city']:
                             st.session_state.selected_package = pkg
                             st.rerun() 
         
-        # Сбрасываем флаг и данные
         st.session_state.waiting_for_alternative = False
         st.session_state.user_data = {k: None for k in st.session_state.user_data}
 
